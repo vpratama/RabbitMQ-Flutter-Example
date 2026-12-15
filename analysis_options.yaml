@@ -1,0 +1,38 @@
+# File ini mengonfigurasi analyzer, yang menganalisis kode Dart secara statis untuk
+# memeriksa error, warning, dan lint.
+#
+# Masalah yang terdeteksi analyzer akan ditampilkan di UI IDE yang mendukung Dart
+# (https://dart.dev/tools#ides-and-editors). Analyzer juga dapat dijalankan
+# dari command line dengan perintah `flutter analyze`.
+
+# Baris berikut mengaktifkan sekumpulan lint yang direkomendasikan untuk aplikasi,
+# paket, dan plugin Flutter guna mendorong praktik coding yang baik.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
+    - linux/**
+
+linter:
+  # Aturan lint yang diterapkan pada proyek ini dapat dikustomisasi di
+  # bagian bawah ini untuk menonaktifkan aturan dari `package:flutter_lints/flutter.yaml`
+  # yang di-include di atas, atau untuk mengaktifkan aturan tambahan. Daftar semua lint
+  # yang tersedia dan dokumentasinya dipublikasikan di https://dart.dev/lints.
+  #
+  # Selain menonaktifkan aturan lint untuk seluruh proyek di
+  # bagian bawah ini, lint juga bisa ditekan untuk satu baris kode
+  # atau file Dart tertentu dengan menggunakan sintaks `// ignore: name_of_lint`
+  # dan `// ignore_for_file: name_of_lint` pada baris atau file
+  # yang menghasilkan lint.
+  rules:
+    # avoid_print: false  # Hapus komentar untuk menonaktifkan aturan `avoid_print`
+    # prefer_single_quotes: true  # Hapus komentar untuk mengaktifkan aturan `prefer_single_quotes`
+
+# Informasi tambahan tentang file ini dapat ditemukan di
+# https://dart.dev/guides/language/analysis-options
