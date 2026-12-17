@@ -6,17 +6,19 @@ Aplikasi chat Flutter sederhana yang terhubung ke RabbitMQ untuk mengirim dan me
 
 - Koneksi ke RabbitMQ dengan dua mode transport:
   - **AMQP 0-9-1** (native, default port `5672`)
-  - **Web STOMP over WebSocket** (memerlukan plugin RabbitMQ Web STOMP, default `ws://localhost:15674/ws`)
-- Publish/subscribe pesan menggunakan **topic exchange** (`rmq_chat_exchange`)
-- Pengaturan topik publish dan subscribe langsung dari UI (mendukung pola seperti `chat.*` dan `chat.#`)
+  - **Web MQTT over WebSocket** (memerlukan plugin RabbitMQ Web MQTT, default `ws://localhost:15675/ws`)
+- Publish/subscribe pesan:
+  - Mode AMQP: melalui topic exchange (`rmq_chat_exchange`)
+  - Mode Web MQTT: melalui topik MQTT (mis. `channel/general`, `channel/#`)
+- Pengaturan topik publish dan subscribe langsung dari UI
 - Pengaturan nama pengguna dari UI
 - Tampilan pesan chat dan panel log koneksi
 
 ## Struktur Proyek
 
-- `lib/config.dart` — konfigurasi koneksi RabbitMQ (transport, host/port, kredensial, exchange, topik default)
+- `lib/config.dart` — konfigurasi koneksi RabbitMQ (transport, host/port, kredensial, exchange/topik default)
 - `lib/models/chat_message.dart` — model data pesan chat
-- `lib/services/rabbitmq_service.dart` — layanan koneksi RabbitMQ (AMQP/STOMP), publish/subscribe, dan log
+- `lib/services/rabbitmq_service.dart` — layanan koneksi RabbitMQ (AMQP/Web MQTT), publish/subscribe, dan log
 - `lib/screens/chat_screen.dart` — layar utama UI chat
 - `lib/main.dart` — entry point aplikasi
 
@@ -28,17 +30,17 @@ Aplikasi chat Flutter sederhana yang terhubung ke RabbitMQ untuk mengirim dan me
 ### Catatan untuk mode AMQP
 - Pastikan port AMQP RabbitMQ dapat diakses (default `5672`).
 
-### Catatan untuk mode Web STOMP
-- Aktifkan plugin Web STOMP di RabbitMQ.
-- Pastikan endpoint WebSocket dapat diakses (default `ws://localhost:15674/ws`).
+### Catatan untuk mode Web MQTT
+- Aktifkan plugin Web MQTT di RabbitMQ.
+- Pastikan endpoint WebSocket dapat diakses (default `ws://localhost:15675/ws`).
 
 ## Konfigurasi
 
 Ubah pengaturan koneksi di `lib/config.dart`, misalnya:
 
-- `transport` — pilih `RmqTransport.amqp` atau `RmqTransport.webStomp`
+- `transport` — pilih `RmqTransport.amqp` atau `RmqTransport.webMqtt`
 - `amqpHost`, `amqpPort`, `amqpUsername`, `amqpPassword` — untuk mode AMQP
-- `stompUrl`, `stompLogin`, `stompPasscode`, `stompUseSockJS` — untuk mode Web STOMP
+- `mqttWsUrl`, `mqttUsername`, `mqttPassword` — untuk mode Web MQTT
 - `exchangeName`, `defaultTopic`, `defaultUsername` — default aplikasi chat
 
 ## Menjalankan Aplikasi
@@ -66,7 +68,7 @@ Ubah pengaturan koneksi di `lib/config.dart`, misalnya:
 ## Dependensi Utama
 
 - `dart_amqp` — koneksi AMQP RabbitMQ
-- `stomp_dart_client` — koneksi Web STOMP via WebSocket
+- `mqtt_client` — koneksi Web MQTT via WebSocket
 - `material_ui` — komponen UI
 - `intl` — format waktu pesan/log
 

@@ -3,9 +3,9 @@ enum RmqTransport {
   /// Koneksi AMQP 0-9-1 native (port default RabbitMQ: 5672).
   amqp,
 
-  /// Web STOMP melalui WebSocket (memerlukan plugin RabbitMQ Web STOMP,
-  /// endpoint default: ws://localhost:15674/ws).
-  webStomp,
+  /// MQTT melalui WebSocket (memerlukan plugin RabbitMQ Web MQTT,
+  /// endpoint default: ws://localhost:15675/ws).
+  webMqtt,
 }
 
 /// Konfigurasi koneksi RabbitMQ.
@@ -18,8 +18,8 @@ class RmqConfig {
   // Pemilihan transport
   // ---------------------------------------------------------------------------
 
-  /// Pilih protokol yang digunakan: [RmqTransport.amqp] atau [RmqTransport.webStomp].
-  static const RmqTransport transport = RmqTransport.amqp;
+  /// Pilih protokol yang digunakan: [RmqTransport.amqp] atau [RmqTransport.webMqtt].
+  static const RmqTransport transport = RmqTransport.webMqtt;
 
   // ---------------------------------------------------------------------------
   // Pengaturan AMQP (digunakan saat transport == RmqTransport.amqp)
@@ -41,36 +41,33 @@ class RmqConfig {
   static const String amqpPassword = 'guest';
 
   // ---------------------------------------------------------------------------
-  // Pengaturan Web STOMP (digunakan saat transport == RmqTransport.webStomp)
+  // Pengaturan Web MQTT (digunakan saat transport == RmqTransport.webMqtt)
   // ---------------------------------------------------------------------------
 
-  /// Endpoint WebSocket untuk plugin RabbitMQ Web STOMP.
-  /// Nilai umum:
-  /// - ws://localhost:15674/ws   (RabbitMQ Web STOMP)
-  /// - http://localhost:15674/ws (endpoint SockJS, set stompUseSockJS = true)
-  static const String stompUrl = 'ws://localhost:15674/ws';
+  /// URL WebSocket untuk plugin RabbitMQ Web MQTT.
+  /// Contoh:
+  /// - ws://localhost:15675/ws
+  /// - wss://broker.example.com/ws
+  static const String mqttWsUrl = 'wss://mqtt.cloudspcc.dpdns.org/ws';
 
-  /// Set ke true saat terhubung melalui endpoint SockJS.
-  static const bool stompUseSockJS = false;
+  /// Username MQTT (RabbitMQ username).
+  static const String mqttUsername = 'pcc';
 
-  /// Login STOMP (username RabbitMQ).
-  static const String stompLogin = 'guest';
-
-  /// Passcode STOMP (password RabbitMQ).
-  static const String stompPasscode = 'guest';
-
-  /// Header host STOMP opsional (virtual host RabbitMQ). Default: '/'.
-  static const String stompVirtualHost = '/';
+  /// Password MQTT (RabbitMQ password).
+  static const String mqttPassword = 'pcc';
 
   // ---------------------------------------------------------------------------
   // Default chat (digunakan oleh kedua transport)
   // ---------------------------------------------------------------------------
 
-  /// Nama topic exchange yang digunakan oleh aplikasi chat.
-  static const String exchangeName = 'rmq_chat_exchange';
+  /// Nama topic exchange yang digunakan oleh mode AMQP.
+  static const String exchangeName = 'amq.topic';
 
   /// Topik default saat aplikasi dimulai (dapat diubah di UI).
-  static const String defaultTopic = 'chat.general';
+  /// Gunakan format topik sesuai mode:
+  /// - AMQP: routing key/pola topic exchange (contoh: chat.general, chat.*)
+  /// - MQTT: topik MQTT (contoh: channel/general, channel/#, channel/+)
+  static const String defaultTopic = 'channel/+';
 
   /// Nama tampilan yang digunakan saat mengirim pesan.
   static const String defaultUsername = 'User';
@@ -80,8 +77,8 @@ class RmqConfig {
     switch (transport) {
       case RmqTransport.amqp:
         return 'AMQP';
-      case RmqTransport.webStomp:
-        return 'Web STOMP (WebSocket)';
+      case RmqTransport.webMqtt:
+        return 'Web MQTT (WebSocket)';
     }
   }
 }

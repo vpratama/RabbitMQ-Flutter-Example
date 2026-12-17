@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dart_amqp/dart_amqp.dart';
-import 'package:stomp_dart_client/stomp_dart_client.dart';
+import 'package:mqtt_client/mqtt_client.dart';
 
 import '../config.dart';
 import '../models/chat_message.dart';
+import 'mqtt_connection_stub.dart'
+    if (dart.library.io) 'mqtt_connection_io.dart'
+    if (dart.library.js_interop) 'mqtt_connection_web.dart';
 
 enum RmqConnectionStatus { disconnected, connecting, connected, error }
 
@@ -13,10 +16,10 @@ enum RmqConnectionStatus { disconnected, connecting, connected, error }
 ///
 /// Mendukung dua transport (dikonfigurasi di [RmqConfig.transport]):
 /// - AMQP 0-9-1 melalui `dart_amqp` (native)
-/// - Web STOMP melalui WebSocket via `stomp_dart_client` (plugin RabbitMQ Web STOMP)
+/// - Web MQTT melalui WebSocket via `mqtt_client` (plugin RabbitMQ Web MQTT)
 ///
-/// Pesan dipublikasikan ke topic exchange dan dikonsumsi dari
-/// subscription berbasis topik menggunakan topik yang dipilih pengguna.
+/// Pesan dipublikasikan ke topik (exchange/routing key pada AMQP, topic MQTT pada Web MQTT)
+/// dan dikonsumsi dari subscription topik yang dipilih pengguna.
 class RabbitMqService {
   RabbitMqService({String? clientId}) : _clientId = clientId ?? _makeId();
 
@@ -28,10 +31,10 @@ class RabbitMqService {
   Exchange? _amqpExchange;
   Consumer? _amqpConsumer;
 
-  // --- State STOMP ---
-  StompClient? _stompClient;
-  StompUnsubscribe? _stompUnsubscribe;
-  Completer<void>? _stompConnectCompleter;
+  // --- State Web MQTT ---
+  MqttClient? _mqttClient;
+  StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? _mqttUpdatesSub;
+  bool _mqttIntentionalDisconnect = false;
 
   String _publishTopic = RmqConfig.defaultTopic;
   String _subscribeTopic = RmqConfig.defaultTopic;
@@ -99,8 +102,8 @@ class RabbitMqService {
         case RmqTransport.amqp:
           await _connectAmqp();
           break;
-        case RmqTransport.webStomp:
-          await _connectStomp();
+        case RmqTransport.webMqtt:
+          await _connectMqtt();
           break;
       }
       _setStatus(RmqConnectionStatus.connected);
@@ -168,7 +171,11 @@ class RabbitMqService {
 
     _amqpConsumer!.listen(
       (AmqpMessage message) {
-        _handleIncoming(message.payloadAsString);
+        _handleIncoming(
+          message.payloadAsString,
+          topic: message.routingKey,
+          source: 'AMQP',
+        );
       },
       onError: (Object error) {
         _log('Kesalahan consumer: $error');
@@ -183,162 +190,158 @@ class RabbitMqService {
   }
 
   // ---------------------------------------------------------------------------
-  // Implementasi Web STOMP
+  // Implementasi Web MQTT
   // ---------------------------------------------------------------------------
 
-  Future<void> _connectStomp() async {
-    _stompConnectCompleter = Completer<void>();
+  Future<void> _connectMqtt() async {
+    _mqttIntentionalDisconnect = false;
+    final client = createMqttClient(RmqConfig.mqttWsUrl, _clientId);
+    _mqttClient = client;
 
-    final config = RmqConfig.stompUseSockJS
-        ? StompConfig.sockJS(
-            url: RmqConfig.stompUrl,
-            stompConnectHeaders: {
-              'login': RmqConfig.stompLogin,
-              'passcode': RmqConfig.stompPasscode,
-              'host': RmqConfig.stompVirtualHost,
-              'accept-version': '1.1,1.2',
-              'heart-beat': '10000,10000',
-            },
-            webSocketConnectHeaders: {
-              'login': RmqConfig.stompLogin,
-              'passcode': RmqConfig.stompPasscode,
-            },
-            onConnect: _onStompConnect,
-            onStompError: _onStompError,
-            onWebSocketError: _onStompWebSocketError,
-            onDisconnect: _onStompDisconnect,
-            onDebugMessage: (msg) => _log('[STOMP] $msg'),
-            reconnectDelay: const Duration(seconds: 5),
-          )
-        : StompConfig(
-            url: RmqConfig.stompUrl,
-            stompConnectHeaders: {
-              'login': RmqConfig.stompLogin,
-              'passcode': RmqConfig.stompPasscode,
-              'host': RmqConfig.stompVirtualHost,
-              'accept-version': '1.1,1.2',
-              'heart-beat': '10000,10000',
-            },
-            webSocketConnectHeaders: {
-              'login': RmqConfig.stompLogin,
-              'passcode': RmqConfig.stompPasscode,
-            },
-            onConnect: _onStompConnect,
-            onStompError: _onStompError,
-            onWebSocketError: _onStompWebSocketError,
-            onDisconnect: _onStompDisconnect,
-            onDebugMessage: (msg) => _log('[STOMP] $msg'),
-            reconnectDelay: const Duration(seconds: 5),
-          );
-
-    _stompClient = StompClient(config: config);
-    _stompClient!.activate();
-
-    // Tunggu frame STOMP CONNECTED (atau error/timeout).
-    await _stompConnectCompleter!.future.timeout(
-      const Duration(seconds: 15),
-      onTimeout: () {
-        throw TimeoutException('Koneksi STOMP timeout.');
-      },
-    );
-  }
-
-  void _onStompConnect(StompFrame frame) {
-    _log('STOMP terhubung.');
-    _subscribeStomp(_subscribeTopic);
-    if (_stompConnectCompleter != null && !_stompConnectCompleter!.isCompleted) {
-      _stompConnectCompleter!.complete();
-    } else {
-      // Terhubung ulang otomatis; lakukan subscribe ulang dan tandai terhubung.
+    client.logging(on: false);
+    client.keepAlivePeriod = 20;
+    client.autoReconnect = true;
+    client.onConnected = _onMqttConnected;
+    client.onDisconnected = _onMqttDisconnected;
+    client.onAutoReconnect = () {
+      _log('MQTT mencoba menyambung ulang...');
+      _setStatus(RmqConnectionStatus.connecting);
+    };
+    client.onAutoReconnected = () {
+      _log('MQTT tersambung ulang.');
+      // Subscription ulang dilakukan setelah reconnect untuk memastikan topik aktif.
+      _subscribeMqtt(_subscribeTopic);
       _setStatus(RmqConnectionStatus.connected);
-    }
-  }
+    };
 
-  void _onStompError(StompFrame frame) {
-    final body = frame.body ?? '';
-    _log('Kesalahan STOMP: ${frame.headers} $body');
-    if (_stompConnectCompleter != null && !_stompConnectCompleter!.isCompleted) {
-      _stompConnectCompleter!.completeError(
-        StateError('Kesalahan STOMP: ${frame.headers}'),
+    final connMessage = MqttConnectMessage()
+        .withClientIdentifier(_clientId)
+        .startClean()
+        .withWillQos(MqttQos.atLeastOnce);
+    if (RmqConfig.mqttUsername.isNotEmpty) {
+      connMessage.authenticateAs(
+        RmqConfig.mqttUsername,
+        RmqConfig.mqttPassword,
       );
     }
-    _setStatus(RmqConnectionStatus.error);
-  }
+    client.connectionMessage = connMessage;
 
-  void _onStompWebSocketError(dynamic error) {
-    _log('Kesalahan WebSocket: $error');
-    if (_stompConnectCompleter != null && !_stompConnectCompleter!.isCompleted) {
-      _stompConnectCompleter!.completeError(error);
+    try {
+      await client.connect().timeout(const Duration(seconds: 15));
+    } on Exception catch (e) {
+      client.disconnect();
+      _mqttClient = null;
+      throw StateError('Koneksi MQTT gagal: $e');
     }
+
+    if (client.connectionStatus?.state != MqttConnectionState.connected) {
+      final state = client.connectionStatus?.state;
+      client.disconnect();
+      _mqttClient = null;
+      throw StateError('Koneksi MQTT tidak berhasil (status: $state).');
+    }
+
+    _mqttUpdatesSub = client.updates?.listen(_onMqttMessages);
+    _subscribeMqtt(_subscribeTopic);
   }
 
-  void _onStompDisconnect(StompFrame frame) {
-    _log('STOMP terputus.');
+  void _onMqttConnected() {
+    _log('MQTT terhubung.');
+  }
+
+  void _onMqttDisconnected() {
+    if (_mqttIntentionalDisconnect) return;
+    _log('MQTT terputus.');
     if (_status != RmqConnectionStatus.disconnected) {
       _setStatus(RmqConnectionStatus.disconnected);
     }
   }
 
-  void _subscribeStomp(String topic) {
-    if (_stompClient == null || !_stompClient!.connected) {
-      throw StateError('Belum terhubung ke RabbitMQ (STOMP).');
+  void _onMqttMessages(List<MqttReceivedMessage<MqttMessage>> events) {
+    for (final event in events) {
+      final message = event.payload;
+      if (message is! MqttPublishMessage) continue;
+      final payload =
+          MqttPublishPayload.bytesToStringAsString(message.payload.message);
+      _handleIncoming(payload, topic: event.topic, source: 'MQTT');
+    }
+  }
+
+  void _subscribeMqtt(String topic) {
+    final client = _mqttClient;
+    if (client == null ||
+        client.connectionStatus?.state != MqttConnectionState.connected) {
+      throw StateError('Belum terhubung ke RabbitMQ (MQTT).');
     }
 
-    // Batalkan subscription sebelumnya jika ada.
-    if (_stompUnsubscribe != null) {
-      _stompUnsubscribe!(unsubscribeHeaders: {'id': 'sub-0'});
-      _stompUnsubscribe = null;
+    // Batalkan subscription sebelumnya jika topik berubah.
+    if (_subscribeTopic.isNotEmpty && _subscribeTopic != topic) {
+      try {
+        client.unsubscribe(_subscribeTopic);
+      } catch (_) {}
     }
 
-    // Destination STOMP RabbitMQ untuk topic exchange:
-    // /exchange/<nama-exchange>/<routing-key>
-    final destination = '/exchange/${RmqConfig.exchangeName}/$topic';
-    _stompUnsubscribe = _stompClient!.subscribe(
-      destination: destination,
-      callback: (frame) {
-        final body = frame.body;
-        if (body != null) {
-          _handleIncoming(body);
-        }
-      },
-      headers: {
-        'id': 'sub-0',
-        'ack': 'auto',
-      },
-    );
-
+    client.subscribe(topic, MqttQos.atLeastOnce);
     _subscribeTopic = topic;
-    _log('Berlangganan ke topik "$_subscribeTopic" ($destination).');
+    _log('Berlangganan ke topik "$_subscribeTopic".');
   }
 
   // ---------------------------------------------------------------------------
   // Logika bersama
   // ---------------------------------------------------------------------------
 
-  void _handleIncoming(String payload) {
+  void _handleIncoming(String payload, {String? topic, String? source}) {
+    final sourceLabel = source == null ? '' : '[$source] ';
+    final topicLabel = (topic == null || topic.isEmpty) ? '' : ' topik "$topic"';
     try {
       final decoded = jsonDecode(payload);
-      if (decoded is! Map<String, dynamic>) {
-        _log('Pesan diabaikan karena bukan objek JSON.');
+      if (decoded is Map<String, dynamic>) {
+        final chatMessage = ChatMessage.fromJson(
+          decoded,
+          currentSender: _username,
+        );
+        // Hindari menggandakan pesan sendiri jika kembali lewat topik yang sama.
+        if (chatMessage.sender == _username &&
+            chatMessage.id.startsWith(_clientId)) {
+          return;
+        }
+        if (!_messageController.isClosed) {
+          _messageController.add(chatMessage);
+        }
         return;
       }
-      final chatMessage = ChatMessage.fromJson(
-        decoded,
-        currentSender: _username,
+
+      // Payload JSON valid tapi bukan object (mis. string/array/number).
+      final chatMessage = ChatMessage(
+        id: 'incoming-${DateTime.now().microsecondsSinceEpoch}',
+        sender: source ?? 'Broker',
+        body: payload,
+        topic: topic ?? _subscribeTopic,
+        timestamp: DateTime.now(),
+        isMe: false,
       );
-      // Hindari menggandakan pesan sendiri jika kembali lewat topik yang sama.
-      if (chatMessage.sender == _username && chatMessage.id.startsWith(_clientId)) {
-        return;
-      }
       if (!_messageController.isClosed) {
         _messageController.add(chatMessage);
       }
-    } catch (e) {
-      _log('Gagal memproses pesan masuk: $e');
+      _log('${sourceLabel}Pesan non-object diterima$topicLabel, ditampilkan sebagai raw body.');
+    } catch (_) {
+      // Payload bukan JSON: tampilkan apa adanya (raw).
+      final chatMessage = ChatMessage(
+        id: 'incoming-${DateTime.now().microsecondsSinceEpoch}',
+        sender: source ?? 'Broker',
+        body: payload,
+        topic: topic ?? _subscribeTopic,
+        timestamp: DateTime.now(),
+        isMe: false,
+      );
+      if (!_messageController.isClosed) {
+        _messageController.add(chatMessage);
+      }
+      _log('${sourceLabel}Pesan raw diterima$topicLabel.');
     }
   }
 
-  /// Mengubah topik subscription. Melakukan bind ulang consumer/subscription.
+  /// Mengubah topik subscription. Melakukan bind/subscribe ulang.
   Future<void> updateSubscribeTopic(String topic) async {
     final next = topic.trim();
     if (next.isEmpty || next == _subscribeTopic) {
@@ -357,8 +360,8 @@ class RabbitMqService {
       case RmqTransport.amqp:
         await _bindAmqpConsumer(next);
         break;
-      case RmqTransport.webStomp:
-        _subscribeStomp(next);
+      case RmqTransport.webMqtt:
+        _subscribeMqtt(next);
         break;
     }
   }
@@ -389,17 +392,15 @@ class RabbitMqService {
         }
         _amqpExchange!.publish(payload, _publishTopic);
         break;
-      case RmqTransport.webStomp:
-        if (_stompClient == null || !_stompClient!.connected) {
-          throw StateError('Klien STOMP belum terhubung.');
+      case RmqTransport.webMqtt:
+        final client = _mqttClient;
+        if (client == null ||
+            client.connectionStatus?.state != MqttConnectionState.connected) {
+          throw StateError('Klien MQTT belum terhubung.');
         }
-        final destination =
-            '/exchange/${RmqConfig.exchangeName}/$_publishTopic';
-        _stompClient!.send(
-          destination: destination,
-          body: payload,
-          headers: {'content-type': 'application/json'},
-        );
+        final builder = MqttClientPayloadBuilder();
+        builder.addString(payload);
+        client.publishMessage(_publishTopic, MqttQos.atLeastOnce, builder.payload!);
         break;
     }
 
@@ -433,21 +434,20 @@ class RabbitMqService {
     } catch (_) {}
     _amqpClient = null;
 
-    // Pembersihan STOMP
+    // Pembersihan Web MQTT
+    _mqttIntentionalDisconnect = true;
     try {
-      if (_stompUnsubscribe != null) {
-        _stompUnsubscribe!(unsubscribeHeaders: {'id': 'sub-0'});
+      await _mqttUpdatesSub?.cancel();
+    } catch (_) {}
+    _mqttUpdatesSub = null;
+    try {
+      final client = _mqttClient;
+      if (client != null) {
+        client.autoReconnect = false;
+        client.disconnect();
       }
     } catch (_) {}
-    _stompUnsubscribe = null;
-    try {
-      _stompClient?.deactivate();
-    } catch (_) {}
-    _stompClient = null;
-    if (_stompConnectCompleter != null && !_stompConnectCompleter!.isCompleted) {
-      _stompConnectCompleter!.completeError(StateError('Koneksi diputus'));
-    }
-    _stompConnectCompleter = null;
+    _mqttClient = null;
   }
 
   Future<void> dispose() async {

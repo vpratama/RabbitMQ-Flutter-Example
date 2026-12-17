@@ -190,8 +190,8 @@ class _ChatScreenState extends State<ChatScreen> {
     switch (RmqConfig.transport) {
       case RmqTransport.amqp:
         return 'Transport: ${RmqConfig.transportLabel}  •  Broker: ${RmqConfig.amqpHost}:${RmqConfig.amqpPort}${RmqConfig.amqpVirtualHost}  •  Exchange: ${RmqConfig.exchangeName} (topic)';
-      case RmqTransport.webStomp:
-        return 'Transport: ${RmqConfig.transportLabel}  •  URL: ${RmqConfig.stompUrl}  •  Exchange: ${RmqConfig.exchangeName} (topic)';
+      case RmqTransport.webMqtt:
+        return 'Transport: ${RmqConfig.transportLabel}  •  URL: ${RmqConfig.mqttWsUrl}  •  Topik MQTT';
     }
   }
 
@@ -349,7 +349,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Topik subscribe (routing key / pola)',
                     helperText:
-                        'Contoh: chat.general, chat.*, chat.#',
+                        'Contoh AMQP: chat.general/chat.*  •  Contoh MQTT: channel/general, channel/# (bukan *)',
                     border: OutlineInputBorder(),
                     isDense: true,
                     prefixIcon: Icon(Icons.download_outlined),
